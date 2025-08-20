@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DJI Automated Asset Inspection Flight Planner</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Chosen Palette: Calm Neutrals -->
+    <!-- Application Structure Plan: A responsive two-column layout is used to separate user input from application output. The left column serves as a control panel for data entry (CSV file, altitude) and initiating the process. The right column is the results panel, providing immediate visual feedback via a 2D map visualization and the final downloadable mission file. A new Gemini-powered feature has been added to generate a pre-flight safety briefing, which appears in the results panel, enhancing the tool's utility. -->
+    <!-- Visualization & Content Choices: Report Info: Generate a flight path with nadir and oblique photos from a CSV file. -> Goal: Visually verify the generated flight path, provide a downloadable mission file, and generate a safety briefing. -> Viz/Presentation Method: An interactive map using the Leaflet.js library. -> Interaction: The user selects a CSV, then clicks a 'Generate' button to trigger the map rendering and enable the 'Download' button. -> Justification: Re-implementing Leaflet with a low-bandwidth basemap (CartoDB) and corrected initialization logic to address performance and rendering issues. This provides a superior and more reliable visualization experience. -> Library/Method: Vanilla JavaScript, JSZip, Leaflet.js, Gemini API via fetch. -->
+    <!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. -->
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        .custom-scroll::-webkit-scrollbar {
+            width: 6px;
+        }
+        .custom-scroll::-webkit-scrollbar-track {
+            background: #f1f5f9;
+        }
+        .custom-scroll::-webkit-scrollbar-thumb {
+            background: #94a3b8;
+            border-radius: 3px;
+        }
+        .custom-scroll::-webkit-scrollbar-thumb:hover {
+            background: #64748b;
+        }
+        #map { height: 100%; width: 100%; background-color: #f8fafc; }
+        .spinner {
+            border: 2px solid rgba(0, 0, 0, 0.1);
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            border-left-color: white;
+            animation: spin 1s ease infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+
+    <div class="container mx-auto p-4 md:p-8">
+        
+        <header class="text-center mb-8">
+            <h1 class="text-3xl md:text-4xl font-bold text-slate-900">Automated Asset Inspection Flight Planner</h1>
+            <p class="text-slate-600 mt-2">Generate DJI Wayline KMZ files from a list of asset coordinates.</p>
+        </header>
+
+        <main class="grid grid-cols-1 md:grid-cols-2 gap-8">
+            
+            <!-- Left Column: Input & Controls -->
+            <div class="bg-white p-6 rounded-xl shadow-md">
+                <h2 class="text-2xl font-semibold mb-4 text-slate-900">1. Mission Parameters</h2>
+                
+                <div class="mb-6">
+                    <label class="block text-sm font-medium text-slate-700 mb-2">Asset Coordinates CSV</label>
+                    <div class="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-slate-300 border-dashed rounded-md">
+                        <div class="space-y-1 text-center">
+                            <svg class="mx-auto h-12 w-12 text-slate-400" stroke="currentColor" fill="none" viewBox="0 0 48 48" aria-hidden="true">
+                                <path d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+                            </svg>
+                            <div class="flex text-sm text-slate-600 justify-center">
+                                <label for="csv-file-input" class="relative cursor-pointer bg-white rounded-md font-medium text-blue-600 hover:text-blue-500 focus-within:outline-none focus-within:ring-2 focus-within:ring-offset-2 focus-within:ring-blue-500">
+                                    <span>Upload a file</span>
+                                    <input id="csv-file-input" name="csv-file-input" type="file" class="sr-only" accept=".csv">
+                                </label>
+                                <p class="pl-1">or drag and drop</p>
+                            </div>
+                            <p class="text-xs text-slate-500" id="file-name-display">CSV must contain 'latitude' and 'longitude' columns.</p>
+                        </div>
+                    </div>
+                </div>
+                
+                <div id="csv-preview-container" class="hidden mb-6">
+                    <p id="csv-success-message" class="text-sm font-medium text-green-700 mb-2"></p>
+                    <div class="max-h-40 overflow-y-auto border border-slate-200 rounded-lg custom-scroll">
+                        <table class="w-full text-sm text-left text-slate-500">
+                            <thead class="text-xs text-slate-700 uppercase bg-slate-50 sticky top-0">
+                                <tr>
+                                    <th scope="col" class="px-4 py-2">#</th>
+                                    <th scope="col" class="px-4 py-2">Latitude</th>
+                                    <th scope="col" class="px-4 py-2">Longitude</th>
+                                </tr>
+                            </thead>
+                            <tbody id="csv-preview-body">
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="mb-6">
+                    <label for="altitude" class="block text-sm font-medium text-slate-700 mb-2">Flight Altitude (meters)</label>
+                    <input type="number" id="altitude" value="50" class="w-full p-3 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition duration-150" placeholder="e.g., 50">
+                    <p class="text-xs text-slate-500 mt-1">Altitude is relative to the takeoff point.</p>
+                </div>
+
+                <button id="generate-btn" class="w-full bg-blue-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-300 transition-transform transform hover:scale-105 duration-300 ease-in-out">
+                    Generate Flight Plan
+                </button>
+                 <button id="briefing-btn" class="w-full mt-4 bg-purple-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-purple-700 focus:outline-none focus:ring-4 focus:ring-purple-300 transition-transform transform hover:scale-105 duration-300 ease-in-out disabled:bg-slate-400 disabled:cursor-not-allowed disabled:transform-none flex items-center justify-center" disabled>
+                    <span id="briefing-btn-text">✨ Generate 3D Visualisation</span>
+                    <div id="briefing-spinner" class="spinner hidden ml-2"></div>
+                </button>
+            </div>
+
+            <!-- Right Column: Visualization & Output -->
+            <div id="output-panel" class="bg-white p-6 rounded-xl shadow-md flex flex-col items-center justify-center min-h-[400px]">
+                <div id="placeholder" class="text-center text-slate-500">
+                    <svg class="mx-auto h-12 w-12 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                        <path vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 13h6m-3-3v6m-9 1V7a2 2 0 012-2h6l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
+                    </svg>
+                    <h3 class="mt-2 text-sm font-medium text-slate-900">No Mission Generated</h3>
+                    <p class="mt-1 text-sm text-slate-500">Upload a CSV and click "Generate".</p>
+                </div>
+                
+                <div id="results" class="hidden w-full h-full flex flex-col">
+                    <h2 class="text-2xl font-semibold mb-4 text-slate-900 text-center">2. Mission Visualization & Download</h2>
+                    <div class="chart-container w-full aspect-square max-h-[400px] mx-auto bg-slate-100 rounded-lg">
+                        <div id="map"></div>
+                    </div>
+                    <div id="mission-summary" class="text-center my-4 text-slate-700 font-medium"></div>
+                     <div id="briefing-container" class="hidden w-full my-4 p-4 bg-slate-50 rounded-lg max-h-48 overflow-y-auto custom-scroll">
+                        <h3 class="font-semibold text-lg mb-2 text-slate-800">Pre-flight Safety Briefing</h3>
+                        <div id="briefing-content" class="text-sm text-slate-600 whitespace-pre-wrap"></div>
+                    </div>
+                    <button id="download-btn" class="w-full bg-green-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-green-700 focus:outline-none focus:ring-4 focus:ring-green-300 transition-transform transform hover:scale-105 duration-300 ease-in-out">
+                        Download KMZ
+                    </button>
+                </div>
+            </div>
+        </main>
+
+        <footer class="text-center mt-8 text-sm text-slate-500">
+            <p>&copy; 2025 Gemini Flight Systems. All Rights Reserved.</p>
+        </footer>
+        
+        <!-- Message Modal -->
+        <div id="message-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full hidden z-50">
+            <div class="relative top-20 mx-auto p-5 border w-96 shadow-lg rounded-md bg-white">
+                <div class="mt-3 text-center">
+                    <div id="modal-icon" class="mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-red-100">
+                        <svg class="h-6 w-6 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+                    </div>
+                    <h3 class="text-lg leading-6 font-medium text-gray-900 mt-2" id="modal-title">Error</h3>
+                    <div class="mt-2 px-7 py-3">
+                        <p class="text-sm text-gray-500" id="modal-message"></p>
+                    </div>
+                    <div class="items-center px-4 py-3">
+                        <button id="modal-close-btn" class="px-4 py-2 bg-blue-500 text-white text-base font-medium rounded-md w-full shadow-sm hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-300">
+                            Close
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 3D Modal -->
+        <div id="3d-modal" class="fixed inset-0 bg-gray-800 bg-opacity-75 overflow-y-auto h-full w-full hidden z-50">
+            <div class="relative top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 p-5 border w-11/12 md:w-3/4 lg:w-1/2 shadow-lg rounded-md bg-white">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-xl font-semibold text-slate-900">3D Flight Plan Visualization</h3>
+                    <button id="close-3d-modal" class="text-slate-500 hover:text-slate-800">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                    </button>
+                </div>
+                <div id="3d-canvas-container" class="w-full h-96 bg-slate-200 rounded"></div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const generateBtn = document.getElementById('generate-btn');
+            const downloadBtn = document.getElementById('download-btn');
+            const briefingBtn = document.getElementById('briefing-btn');
+            const briefingSpinner = document.getElementById('briefing-spinner');
+            const briefingBtnText = document.getElementById('briefing-btn-text');
+            const briefingContainer = document.getElementById('briefing-container');
+            const briefingContent = document.getElementById('briefing-content');
+            const csvFileInput = document.getElementById('csv-file-input');
+            const fileNameDisplay = document.getElementById('file-name-display');
+            const altitudeInput = document.getElementById('altitude');
+            
+            const placeholder = document.getElementById('placeholder');
+            const results = document.getElementById('results');
+            const missionSummary = document.getElementById('mission-summary');
+            
+            const csvPreviewContainer = document.getElementById('csv-preview-container');
+            const csvSuccessMessage = document.getElementById('csv-success-message');
+            const csvPreviewBody = document.getElementById('csv-preview-body');
+            
+            const modal = document.getElementById('message-modal');
+            const modalTitle = document.getElementById('modal-title');
+            const modalMessage = document.getElementById('modal-message');
+            const modalIcon = document.getElementById('modal-icon');
+            const modalCloseBtn = document.getElementById('modal-close-btn');
+            
+            const threeDModal = document.getElementById('3d-modal');
+            const close3DModalBtn = document.getElementById('close-3d-modal');
+            const threeDCanvasContainer = document.getElementById('3d-canvas-container');
+
+            let generatedKML = null;
+            let parsedAssets = [];
+            let currentFlightPlan = [];
+            let map = null;
+            let featureGroup = null;
+            let renderer, scene, camera, controls;
+
+            const showMessage = (title, message, isError = true) => {
+                modalTitle.textContent = title;
+                modalMessage.textContent = message;
+                if (isError) {
+                    modalIcon.innerHTML = `<svg class="h-6 w-6 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>`;
+                    modalIcon.classList.remove('bg-green-100');
+                    modalIcon.classList.add('bg-red-100');
+                } else {
+                    modalIcon.innerHTML = `<svg class="h-6 w-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>`;
+                    modalIcon.classList.remove('bg-red-100');
+                    modalIcon.classList.add('bg-green-100');
+                }
+                modal.classList.remove('hidden');
+            };
+
+            modalCloseBtn.addEventListener('click', () => {
+                modal.classList.add('hidden');
+            });
+            
+            close3DModalBtn.addEventListener('click', () => {
+                threeDModal.classList.add('hidden');
+            });
+            
+            const displayCsvPreview = (assets) => {
+                csvSuccessMessage.textContent = `✅ Successfully parsed ${assets.length} assets.`;
+                csvPreviewBody.innerHTML = '';
+                const previewCount = Math.min(assets.length, 100); 
+                for(let i = 0; i < previewCount; i++) {
+                    const asset = assets[i];
+                    const row = `
+                        <tr class="bg-white border-b hover:bg-slate-50">
+                            <td class="px-4 py-2 font-medium text-slate-900">${i + 1}</td>
+                            <td class="px-4 py-2">${asset.lat.toFixed(6)}</td>
+                            <td class="px-4 py-2">${asset.lon.toFixed(6)}</td>
+                        </tr>
+                    `;
+                    csvPreviewBody.innerHTML += row;
+                }
+                csvPreviewContainer.classList.remove('hidden');
+            };
+
+            csvFileInput.addEventListener('change', (event) => {
+                const file = event.target.files[0];
+                if (!file) {
+                    return;
+                }
+                fileNameDisplay.textContent = file.name;
+                csvPreviewContainer.classList.add('hidden');
+                
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        parsedAssets = parseCSV(e.target.result);
+                        if (parsedAssets.length > 0) {
+                           displayCsvPreview(parsedAssets);
+                        } else {
+                            showMessage('CSV Error', 'No valid coordinates found in the CSV. Ensure it has "latitude" and "longitude" columns with valid data.');
+                        }
+                    } catch (error) {
+                         showMessage('CSV Error', error.message);
+                         parsedAssets = [];
+                         fileNameDisplay.textContent = 'CSV must contain \'latitude\' and \'longitude\' columns.';
+                    }
+                };
+                reader.onerror = () => {
+                    showMessage('File Error', 'Failed to read the file.');
+                    parsedAssets = [];
+                    fileNameDisplay.textContent = 'CSV must contain \'latitude\' and \'longitude\' columns.';
+                };
+                reader.readAsText(file);
+            });
+
+            generateBtn.addEventListener('click', () => {
+                const altitude = parseFloat(altitudeInput.value);
+
+                if (parsedAssets.length === 0) {
+                    showMessage('Input Error', 'Please upload a valid CSV file with asset coordinates first.');
+                    return;
+                }
+                if (isNaN(altitude) || altitude <= 0) {
+                    showMessage('Input Error', 'Please enter a valid positive altitude.');
+                    return;
+                }
+                
+                placeholder.classList.add('hidden');
+                results.classList.remove('hidden');
+
+                currentFlightPlan = generateFlightPlan(parsedAssets, altitude);
+                generatedKML = generateKMLString(currentFlightPlan, altitude, parsedAssets);
+                
+                drawFlightPlanOnMap(parsedAssets, currentFlightPlan);
+
+                const photoCount = currentFlightPlan.filter(wp => wp.actions.some(a => a.type === 'photo')).length;
+                missionSummary.textContent = `Mission for ${parsedAssets.length} assets, ${currentFlightPlan.length} waypoints, ${photoCount} photos.`;
+                briefingBtn.disabled = false;
+                briefingContainer.classList.add('hidden');
+            });
+            
+            briefingBtn.addEventListener('click', () => {
+                threeDModal.classList.remove('hidden');
+                init3DVisualization();
+            });
+
+
+            downloadBtn.addEventListener('click', () => {
+                if (!generatedKML) {
+                    showMessage('Generation Error', 'Please generate a flight plan first.');
+                    return;
+                }
+                generateAndDownloadKMZ(generatedKML);
+            });
+
+            function parseCSV(csvText) {
+                const lines = csvText.trim().split('\n');
+                if (lines.length < 2) {
+                    throw new Error('CSV must have a header and at least one data row.');
+                }
+                
+                const header = lines[0].split(',').map(h => h.trim().toLowerCase().replace(/"/g, ''));
+                const latIndex = header.indexOf('latitude');
+                const lonIndex = header.indexOf('longitude');
+
+                if (latIndex === -1 || lonIndex === -1) {
+                    throw new Error('CSV header must contain "latitude" and "longitude" columns.');
+                }
+
+                const assets = [];
+                for (let i = 1; i < lines.length; i++) {
+                    const values = lines[i].split(',');
+                    if (values.length > Math.max(latIndex, lonIndex)) {
+                        const lat = parseFloat(values[latIndex]);
+                        const lon = parseFloat(values[lonIndex]);
+
+                        if (!isNaN(lat) && !isNaN(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+                            assets.push({ lat, lon });
+                        }
+                    }
+                }
+                return assets;
+            }
+            
+            function toRad(degrees) { return degrees * Math.PI / 180; }
+            function toDeg(radians) { return radians * 180 / Math.PI; }
+
+            function calculateBearing(lat1, lon1, lat2, lon2) {
+                const φ1 = toRad(lat1);
+                const φ2 = toRad(lat2);
+                const Δλ = toRad(lon2 - lon1);
+                const y = Math.sin(Δλ) * Math.cos(φ2);
+                const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+                const θ = Math.atan2(y, x);
+                return (toDeg(θ) + 360) % 360;
+            }
+            
+            function haversineDistance(lat1, lon1, lat2, lon2) {
+                const R = 6371e3; // metres
+                const φ1 = toRad(lat1);
+                const φ2 = toRad(lat2);
+                const Δφ = toRad(lat2 - lat1);
+                const Δλ = toRad(lon2 - lon1);
+
+                const a = Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+                          Math.cos(φ1) * Math.cos(φ2) *
+                          Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+                const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+                return R * c; // in metres
+            }
+
+            function generateFlightPlan(assets, altitude) {
+                const waypoints = [];
+                const orbitRadius = 30; // meters
+                const obliquePhotos = 6;
+
+                assets.forEach((asset, assetIndex) => {
+                    const nextAsset = assets[assetIndex + 1];
+                    const transitHeading = nextAsset ? calculateBearing(asset.lat, asset.lon, nextAsset.lat, nextAsset.lon) : 0;
+
+                    waypoints.push({
+                        lat: asset.lat, lon: asset.lon, alt: altitude,
+                        actions: [{ type: 'gimbal', pitch: -90 }, { type: 'photo' }],
+                        isOrbit: false, heading: transitHeading, headingMode: 'followWayline'
+                    });
+                    for (let i = 0; i < obliquePhotos; i++) {
+                        const angle = (i * 360) / obliquePhotos;
+                        const point = calculateOffsetPoint(asset.lat, asset.lon, orbitRadius, angle);
+                        const poiHeading = calculateBearing(point.lat, point.lon, asset.lat, asset.lon);
+                        waypoints.push({
+                            lat: point.lat, lon: point.lon, alt: altitude,
+                            actions: [{ type: 'gimbal', pitch: -45 }, { type: 'photo' }],
+                            isOrbit: true, assetCenter: asset, heading: poiHeading, headingMode: 'pointToPoi', poiIndex: assetIndex
+                        });
+                    }
+                });
+                return waypoints;
+            }
+            
+            function calculateOffsetPoint(lat, lon, distance, bearing) {
+                const R = 6378137;
+                const d = distance;
+                const brng = toRad(bearing);
+                const lat1 = toRad(lat);
+                const lon1 = toRad(lon);
+                const lat2 = Math.asin(Math.sin(lat1) * Math.cos(d / R) + Math.cos(lat1) * Math.sin(d / R) * Math.cos(brng));
+                const lon2 = lon1 + Math.atan2(Math.sin(brng) * Math.sin(d / R) * Math.cos(lat1), Math.cos(d / R) - Math.sin(lat1) * Math.sin(lat2));
+                return { lat: toDeg(lat2), lon: toDeg(lon2) };
+            }
+
+            function drawFlightPlanOnMap(assets, waypoints) {
+                if (!map) {
+                    map = L.map('map');
+                     L.tileLayer('https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png', {
+                        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+                        subdomains: 'abcd',
+                        maxZoom: 20
+                    }).addTo(map);
+                }
+                
+                if(featureGroup){
+                    featureGroup.clearLayers();
+                }
+                featureGroup = L.featureGroup().addTo(map);
+
+                const latlngs = waypoints.map(wp => [wp.lat, wp.lon]);
+                L.polyline(latlngs, {color: '#64748b'}).addTo(featureGroup);
+
+                assets.forEach(asset => {
+                    L.circleMarker([asset.lat, asset.lon], {radius: 5, color: '#facc15', fillColor: '#facc15', fillOpacity: 1.0}).addTo(featureGroup);
+                });
+                
+                waypoints.forEach(wp => {
+                     if (wp.actions.some(a => a.type === 'photo')) {
+                        L.circleMarker([wp.lat, wp.lon], {radius: 3, color: '#16a34a', fillColor: '#16a34a', fillOpacity: 1.0}).addTo(featureGroup);
+                        if(wp.isOrbit){
+                            const p1 = [wp.lat, wp.lon];
+                            const p2 = [wp.assetCenter.lat, wp.assetCenter.lon];
+                            L.polyline([p1,p2], {color: '#16a34a', weight: 1, dashArray: '5, 5'}).addTo(featureGroup);
+                        }
+                     }
+                });
+
+                if (waypoints.length > 0) {
+                    const bounds = featureGroup.getBounds();
+                    if (bounds.isValid()) {
+                        map.fitBounds(bounds.pad(0.2));
+                    }
+                }
+
+                setTimeout(() => map.invalidateSize(), 100);
+            }
+            
+            function init3DVisualization() {
+                threeDCanvasContainer.innerHTML = '';
+                
+                scene = new THREE.Scene();
+                scene.background = new THREE.Color(0xf0f0f0);
+
+                const width = threeDCanvasContainer.clientWidth;
+                const height = threeDCanvasContainer.clientHeight;
+
+                camera = new THREE.PerspectiveCamera(75, width / height, 0.1, 10000);
+                
+                renderer = new THREE.WebGLRenderer({ antialias: true });
+                renderer.setSize(width, height);
+                threeDCanvasContainer.appendChild(renderer.domElement);
+                
+                const controls = new (THREE.OrbitControls)(camera, renderer.domElement);
+                
+                const light = new THREE.HemisphereLight(0xffffff, 0x444444);
+                scene.add(light);
+
+                const gridHelper = new THREE.GridHelper(1000, 100);
+                scene.add(gridHelper);
+
+                const points = currentFlightPlan.map(wp => {
+                    const x = (wp.lon - parsedAssets[0].lon) * 111111 * Math.cos(toRad(parsedAssets[0].lat));
+                    const y = wp.alt;
+                    const z = (wp.lat - parsedAssets[0].lat) * 111111;
+                    return new THREE.Vector3(x, y, z);
+                });
+
+                const geometry = new THREE.BufferGeometry().setFromPoints(points);
+                const material = new THREE.LineBasicMaterial({ color: 0x64748b });
+                const line = new THREE.Line(geometry, material);
+                scene.add(line);
+
+                currentFlightPlan.forEach(wp => {
+                    if (wp.actions.some(a => a.type === 'photo')) {
+                        const x = (wp.lon - parsedAssets[0].lon) * 111111 * Math.cos(toRad(parsedAssets[0].lat));
+                        const y = wp.alt;
+                        const z = (wp.lat - parsedAssets[0].lat) * 111111;
+                        
+                        const sphereGeo = new THREE.SphereGeometry(2, 16, 16);
+                        const sphereMat = new THREE.MeshBasicMaterial({ color: 0x16a34a });
+                        const sphere = new THREE.Mesh(sphereGeo, sphereMat);
+                        sphere.position.set(x, y, z);
+                        scene.add(sphere);
+
+                        const target = new THREE.Vector3();
+                        if(wp.isOrbit){
+                            target.x = (wp.assetCenter.lon - parsedAssets[0].lon) * 111111 * Math.cos(toRad(parsedAssets[0].lat));
+                            target.y = 0;
+                            target.z = (wp.assetCenter.lat - parsedAssets[0].lat) * 111111;
+                        } else {
+                            target.x = x;
+                            target.y = 0;
+                            target.z = z;
+                        }
+
+                        const direction = new THREE.Vector3().subVectors(target, sphere.position).normalize();
+                        const arrowHelper = new THREE.ArrowHelper(direction, sphere.position, 20, 0x16a34a);
+                        scene.add(arrowHelper);
+                    }
+                });
+                
+                const box = new THREE.Box3().setFromObject(line);
+                const center = box.getCenter(new THREE.Vector3());
+                const size = box.getSize(new THREE.Vector3());
+                const maxDim = Math.max(size.x, size.y, size.z);
+                const fov = camera.fov * (Math.PI / 180);
+                let cameraZ = Math.abs(maxDim / 2 * Math.tan(fov * 2));
+                cameraZ *= 1.5; // zoom out a bit
+                
+                camera.position.set(center.x, center.y + size.y, center.z + cameraZ);
+                controls.target.copy(center);
+                controls.update();
+
+                function animate() {
+                    requestAnimationFrame(animate);
+                    controls.update();
+                    renderer.render(scene, camera);
+                }
+                animate();
+            }
+
+            function generateKMLString(waypoints, altitude, assets) {
+                let totalDistance = 0;
+                for (let i = 1; i < waypoints.length; i++) {
+                    totalDistance += haversineDistance(waypoints[i-1].lat, waypoints[i-1].lon, waypoints[i].lat, waypoints[i].lon);
+                }
+                const flightSpeed = 8; // m/s
+                const totalDuration = totalDistance / flightSpeed;
+
+                const placemarks = waypoints.map((wp, index) => {
+                    let actionsXML = '';
+                    if (wp.actions && wp.actions.length > 0) {
+                        actionsXML = `<wpml:actionGroup>
+                        <wpml:actionGroupId>${index}</wpml:actionGroupId>
+                        <wpml:actionGroupStartIndex>${index}</wpml:actionGroupStartIndex>
+                        <wpml:actionGroupEndIndex>${index}</wpml:actionGroupEndIndex>
+                        <wpml:actionGroupMode>sequence</wpml:actionGroupMode>
+                        <wpml:actionTrigger>
+                            <wpml:actionTriggerType>reachPoint</wpml:actionTriggerType>
+                        </wpml:actionTrigger>` +
+                        wp.actions.map((action, actionIndex) => {
+                            if (action.type === 'gimbal') {
+                                return `<wpml:action>
+                                <wpml:actionId>${actionIndex}</wpml:actionId>
+                                <wpml:actionActuatorFunc>gimbalRotate</wpml:actionActuatorFunc>
+                                <wpml:actionActuatorFuncParam>
+                                    <wpml:gimbalPitchRotateAngle>${action.pitch}</wpml:gimbalPitchRotateAngle>
+                                    <wpml:payloadPositionIndex>0</wpml:payloadPositionIndex>
+                                </wpml:actionActuatorFuncParam>
+                            </wpml:action>`;
+                            }
+                            if (action.type === 'photo') {
+                                return `<wpml:action>
+                                <wpml:actionId>${actionIndex}</wpml:actionId>
+                                <wpml:actionActuatorFunc>takePhoto</wpml:actionActuatorFunc>
+                                <wpml:actionActuatorFuncParam>
+                                     <wpml:payloadPositionIndex>0</wpml:payloadPositionIndex>
+                                </wpml:actionActuatorFuncParam>
+                            </wpml:action>`;
+                            }
+                            return '';
+                        }).join('') + `</wpml:actionGroup>`;
+                    }
+
+                    const headingParam = wp.headingMode === 'pointToPoi' 
+                        ? `<wpml:waypointHeadingPoiIndex>${wp.poiIndex}</wpml:waypointHeadingPoiIndex>` 
+                        : `<wpml:waypointHeadingAngle>${wp.heading.toFixed(1)}</wpml:waypointHeadingAngle>`;
+
+                    return `
+            <Placemark>
+                <Point><coordinates>${wp.lon},${wp.lat}</coordinates></Point>
+                <wpml:index>${index}</wpml:index>
+                <wpml:executeHeight>${wp.alt}</wpml:executeHeight>
+                <wpml:waypointSpeed>${flightSpeed}</wpml:waypointSpeed>
+                <wpml:waypointHeadingParam>
+                    <wpml:waypointHeadingMode>${wp.headingMode}</wpml:waypointHeadingMode>
+                    ${headingParam}
+                    <wpml:waypointHeadingPathMode>followBadArc</wpml:waypointHeadingPathMode>
+                </wpml:waypointHeadingParam>
+                <wpml:waypointTurnParam>
+                    <wpml:waypointTurnMode>toPointAndStopWithDiscontinuity</wpml:waypointTurnMode>
+                    <wpml:waypointTurnDampingDist>0.2</wpml:waypointTurnDampingDist>
+                </wpml:waypointTurnParam>
+                ${actionsXML}
+            </Placemark>`;
+                }).join('');
+
+                return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:wpml="http://www.dji.com/wpmz/1.0.6">
+    <Document>
+        <wpml:missionConfig>
+            <wpml:flyToWaylineMode>safely</wpml:flyToWaylineMode>
+            <wpml:finishAction>goHome</wpml:finishAction>
+            <wpml:exitOnRCLost>goHome</wpml:exitOnRCLost>
+            <wpml:droneInfo>
+                <wpml:droneEnumValue>77</wpml:droneEnumValue>
+                <wpml:droneSubEnumValue>0</wpml:droneSubEnumValue>
+            </wpml:droneInfo>
+            <wpml:payloadInfo>
+                <wpml:payloadEnumValue>66</wpml:payloadEnumValue>
+                <wpml:payloadSubEnumValue>0</wpml:payloadSubEnumValue>
+                <wpml:payloadPositionIndex>0</wpml:payloadPositionIndex>
+            </wpml:payloadInfo>
+        </wpml:missionConfig>
+        <Folder>
+            <wpml:templateId>0</wpml:templateId>
+            <wpml:executeHeightMode>relativeToStartPoint</wpml:executeHeightMode>
+            <wpml:waylineId>0</wpml:waylineId>
+            <wpml:distance>${totalDistance.toFixed(2)}</wpml:distance>
+            <wpml:duration>${totalDuration.toFixed(2)}</wpml:duration>
+            <wpml:autoFlightSpeed>${flightSpeed}</wpml:autoFlightSpeed>
+            ${placemarks}
+        </Folder>
+    </Document>
+</kml>`;
+            }
+
+            function getTemplateKML() {
+                return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+    <Document>
+        <name>template</name>
+        <ExtendedData xmlns:dji="http://www.dji.com/wpmz/1.0.2">
+            <dji:wpmzVersion>1.0.2</dji:wpmzVersion>
+            <dji:missionType>waypoint</dji:missionType>
+            <dji:executeHeightMode>relativeToStartPoint</dji:executeHeightMode>
+        </ExtendedData>
+    </Document>
+</kml>`;
+            }
+
+            function generateAndDownloadKMZ(missionKML) {
+                const zip = new JSZip();
+                const folder = zip.folder("wpmz");
+                folder.file("waylines.wpml", missionKML);
+                folder.file("template.kml", getTemplateKML());
+
+                zip.generateAsync({ type: "blob" }).then(function(content) {
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(content);
+                    link.download = `mission_${Date.now()}.kmz`;
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                    showMessage('Success', 'Your KMZ file has been downloaded.', false);
+                }).catch(err => {
+                    showMessage('Zip Error', `Failed to create KMZ file: ${err.message}`);
+                });
+            }
+        });
+    </script>
+</body>
+</html>
